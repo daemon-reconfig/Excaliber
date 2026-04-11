@@ -1,0 +1,130 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: itimap-postgres
+    environment:
+      POSTGRES_USER: itimap
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-itimap_secret}
+      POSTGRES_DB: itimap
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U itimap"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: itimap-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.12.0
+    container_name: itimap-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: itimap-backend
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://itimap:${POSTGRES_PASSWORD:-itimap_secret}@postgres:5432/itimap
+      - REDIS_URL=redis://redis:6379/0
+      - ELASTICSEARCH_URL=http://elasticsearch:9200
+      - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
+      - OTX_API_KEY=${OTX_API_KEY:-}
+      - VT_API_KEY=${VT_API_KEY:-}
+      - MISP_URL=${MISP_URL:-}
+      - MISP_API_KEY=${MISP_API_KEY:-}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+    volumes:
+      - ../backend:/app
+      - sample_storage:/app/storage/samples
+      - sandbox_storage:/app/storage/sandbox
+
+  celery-worker:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: itimap-celery-worker
+    command: celery -A app.tasks.celery_app worker -l info -c 4
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://itimap:${POSTGRES_PASSWORD:-itimap_secret}@postgres:5432/itimap
+      - REDIS_URL=redis://redis:6379/0
+      - ELASTICSEARCH_URL=http://elasticsearch:9200
+      - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
+    depends_on:
+      - backend
+      - redis
+    volumes:
+      - ../backend:/app
+      - sample_storage:/app/storage/samples
+      - sandbox_storage:/app/storage/sandbox
+
+  celery-beat:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: itimap-celery-beat
+    command: celery -A app.tasks.celery_app beat -l info
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://itimap:${POSTGRES_PASSWORD:-itimap_secret}@postgres:5432/itimap
+      - REDIS_URL=redis://redis:6379/0
+      - ELASTICSEARCH_URL=http://elasticsearch:9200
+    depends_on:
+      - backend
+      - redis
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    container_name: itimap-frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    volumes:
+      - ../frontend:/app
+      - /app/node_modules
+
+volumes:
+  postgres_data:
+  redis_data:
+  es_data:
+  sample_storage:
+  sandbox_storage:
