@@ -314,6 +314,234 @@ MISP_TYPE_MAP = {
     "vulnerability": IoCType.CVE,
 }
 
+def poll_threatfox(feed: ThreatFeed, db: Session) -> list[dict]:
+    """
+    ThreatFox by abuse.ch — free IoC sharing platform.
+    No API key required. Returns recent IoCs for various malware families.
+    https://threatfox.abuse.ch
+    """
+    iocs = []
+    with httpx.Client(timeout=60) as client:
+        response = client.post(
+            "https://threatfox-api.abuse.ch/api/v1/",
+            json={"query": "get_iocs", "days": 1},
+        )
+        response.raise_for_status()
+        data = response.json()
+
+        for entry in data.get("data", [])[:1000]:
+            ioc_type_raw = entry.get("ioc_type", "")
+            value = entry.get("ioc", "")
+            malware = entry.get("malware", "unknown")
+            tags = (entry.get("tags") or []) + ["threatfox", malware.lower().replace(" ", "-")]
+
+            ioc_type = THREATFOX_TYPE_MAP.get(ioc_type_raw)
+            if not ioc_type or not value:
+                continue
+
+            # ThreatFox gives ip:port format — strip port for IP type
+            if ioc_type == IoCType.IPV4 and ":" in value:
+                value = value.split(":")[0]
+
+            confidence = min(float(entry.get("confidence_level", 50)) * 10, 100.0)
+            severity = Severity.CRITICAL if confidence >= 80 else Severity.HIGH
+
+            iocs.append({
+                "type": ioc_type,
+                "value": value,
+                "confidence": confidence,
+                "severity": severity,
+                "tags": tags,
+                "description": f"ThreatFox: {malware} | {entry.get('threat_type', '')}",
+            })
+    return iocs
+
+
+def poll_feodotracker(feed: ThreatFeed, db: Session) -> list[dict]:
+    """
+    Feodo Tracker by abuse.ch — C2 botnet IP tracker.
+    No API key required. Tracks Emotet, QakBot, TrickBot, Dridex, etc.
+    https://feodotracker.abuse.ch
+    """
+    iocs = []
+    with httpx.Client(timeout=60) as client:
+        response = client.get("https://feodotracker.abuse.ch/downloads/ipblocklist.json")
+        response.raise_for_status()
+        data = response.json()
+
+        for entry in data.get("results", []):
+            ip = entry.get("ip_address", "")
+            if not ip:
+                continue
+
+            malware = entry.get("malware", "unknown")
+            status = entry.get("status", "unknown")
+            port = entry.get("port")
+
+            severity = Severity.CRITICAL if status == "online" else Severity.HIGH
+            confidence = 95.0 if status == "online" else 75.0
+
+            iocs.append({
+                "type": IoCType.IPV4,
+                "value": ip,
+                "confidence": confidence,
+                "severity": severity,
+                "tags": ["feodotracker", "c2", malware.lower(), status],
+                "description": f"Feodo C2: {malware} | Port: {port} | Status: {status}",
+            })
+    return iocs
+
+
+def poll_openphish(feed: ThreatFeed, db: Session) -> list[dict]:
+    """
+    OpenPhish — free phishing URL feed.
+    No API key required.
+    https://openphish.com
+    """
+    iocs = []
+    with httpx.Client(timeout=60) as client:
+        response = client.get("https://openphish.com/feed.txt")
+        response.raise_for_status()
+
+        for line in response.text.strip().splitlines():
+            url = line.strip()
+            if not url or not url.startswith("http"):
+                continue
+
+            from urllib.parse import urlparse
+            parsed = urlparse(url)
+
+            iocs.append({
+                "type": IoCType.URL,
+                "value": url,
+                "confidence": 85.0,
+                "severity": Severity.HIGH,
+                "tags": ["openphish", "phishing"],
+                "description": "OpenPhish confirmed phishing URL",
+            })
+
+            if parsed.hostname:
+                iocs.append({
+                    "type": IoCType.DOMAIN,
+                    "value": parsed.hostname,
+                    "confidence": 75.0,
+                    "severity": Severity.HIGH,
+                    "tags": ["openphish", "phishing"],
+                })
+
+    return iocs
+
+
+def poll_pulsedive(feed: ThreatFeed, db: Session) -> list[dict]:
+    """
+    Pulsedive Community — free threat intelligence platform.
+    Free API key at https://pulsedive.com/account
+    Config: {"api_key": "your_key"}
+    """
+    api_key = (feed.config or {}).get("api_key", "")
+    if not api_key:
+        raise ValueError("Pulsedive API key not set. Add it in feed config: {\"api_key\": \"...\"}  — get one free at pulsedive.com")
+
+    iocs = []
+    with httpx.Client(timeout=60) as client:
+        # Get recent threats rated as high/critical
+        response = client.get(
+            "https://pulsedive.com/api/explore.php",
+            params={
+                "q": "risk=high,critical",
+                "limit": 200,
+                "pretty": 1,
+                "key": api_key,
+            },
+        )
+        response.raise_for_status()
+        data = response.json()
+
+        for indicator in data.get("results", []):
+            ioc_type_raw = indicator.get("type", "")
+            value = indicator.get("indicator", "")
+            risk = indicator.get("risk", "unknown")
+
+            ioc_type = PULSEDIVE_TYPE_MAP.get(ioc_type_raw)
+            if not ioc_type or not value:
+                continue
+
+            severity = Severity.CRITICAL if risk == "critical" else Severity.HIGH
+            confidence = 85.0 if risk == "critical" else 70.0
+
+            iocs.append({
+                "type": ioc_type,
+                "value": value,
+                "confidence": confidence,
+                "severity": severity,
+                "tags": ["pulsedive", risk] + (indicator.get("attributes", {}).get("threat", []))[:5],
+                "description": f"Pulsedive risk: {risk}",
+            })
+    return iocs
+
+
+def poll_greynoise(feed: ThreatFeed, db: Session) -> list[dict]:
+    """
+    GreyNoise Community — identifies IPs scanning the internet.
+    Free community API at https://viz.greynoise.io/account
+    Config: {"api_key": "your_key"}
+    """
+    api_key = (feed.config or {}).get("api_key", "")
+    if not api_key:
+        raise ValueError("GreyNoise API key not set. Add it in feed config: {\"api_key\": \"...\"}  — free community key at viz.greynoise.io")
+
+    iocs = []
+    with httpx.Client(timeout=60) as client:
+        # Get malicious IPs from GreyNoise GNQL
+        response = client.get(
+            "https://api.greynoise.io/v2/experimental/gnql",
+            headers={"key": api_key},
+            params={"query": "classification:malicious", "size": 500},
+        )
+        if response.status_code != 200:
+            return iocs
+
+        data = response.json()
+        for entry in data.get("data", []):
+            ip = entry.get("ip")
+            if not ip:
+                continue
+
+            tags = ["greynoise", "malicious-scanner"]
+            tags += entry.get("tags", [])[:5]
+
+            iocs.append({
+                "type": IoCType.IPV4,
+                "value": ip,
+                "confidence": 80.0,
+                "severity": Severity.HIGH,
+                "tags": tags,
+                "description": (
+                    f"GreyNoise malicious scanner | "
+                    f"Actor: {entry.get('actor', 'unknown')} | "
+                    f"Country: {entry.get('metadata', {}).get('country', 'unknown')}"
+                ),
+            })
+    return iocs
+
+
+# Type mappings
+THREATFOX_TYPE_MAP = {
+    "ip:port": IoCType.IPV4,
+    "domain": IoCType.DOMAIN,
+    "url": IoCType.URL,
+    "md5_hash": IoCType.MD5,
+    "sha1_hash": IoCType.SHA1,
+    "sha256_hash": IoCType.SHA256,
+}
+
+PULSEDIVE_TYPE_MAP = {
+    "ip": IoCType.IPV4,
+    "ipv6": IoCType.IPV6,
+    "domain": IoCType.DOMAIN,
+    "url": IoCType.URL,
+}
+
 FEED_HANDLERS = {
     "otx": poll_otx,
     "abuseipdb": poll_abuseipdb,
@@ -321,4 +549,10 @@ FEED_HANDLERS = {
     "malwarebazaar": poll_malwarebazaar,
     "misp": poll_misp,
     "virustotal": poll_virustotal,
+    # New alternatives
+    "threatfox": poll_threatfox,
+    "feodotracker": poll_feodotracker,
+    "openphish": poll_openphish,
+    "pulsedive": poll_pulsedive,
+    "greynoise": poll_greynoise,
 }
