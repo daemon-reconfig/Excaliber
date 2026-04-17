@@ -15,7 +15,7 @@ class ThreatFeed(Base):
     is_enabled = Column(Boolean, default=True)
     poll_interval = Column(Integer, default=3600)  # seconds
     last_poll = Column(DateTime(timezone=True))
-    last_poll_status = Column(String(50))
+    last_poll_status = Column(String(500))
     iocs_fetched_total = Column(Integer, default=0)
     config = Column(JSONB, default={})
     description = Column(Text)

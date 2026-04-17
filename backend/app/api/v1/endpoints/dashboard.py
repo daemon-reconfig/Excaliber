@@ -90,11 +90,12 @@ async def threat_landscape(
         .group_by(IoC.severity)
     )
 
-    # Recent malicious samples
+    # Recent malicious/suspicious samples
+    from app.models.sample import Verdict
     recent_malicious = await db.execute(
-        select(Sample.sha256, Sample.filename, Sample.threat_score, Sample.submitted_at)
-        .where(Sample.verdict == "malicious")
-        .order_by(Sample.submitted_at.desc())
+        select(Sample.sha256, Sample.filename, Sample.threat_score, Sample.submitted_at, Sample.verdict)
+        .where(Sample.verdict.in_([Verdict.MALICIOUS, Verdict.SUSPICIOUS]))
+        .order_by(Sample.threat_score.desc(), Sample.submitted_at.desc())
         .limit(10)
     )
 
@@ -110,7 +111,8 @@ async def threat_landscape(
         "top_ioc_types": [{"type": row[0].value, "count": row[1]} for row in top_types.all()],
         "severity_distribution": {row[0].value: row[1] for row in severity_dist.all()},
         "recent_malicious_samples": [
-            {"sha256": row[0], "filename": row[1], "threat_score": row[2], "submitted_at": row[3].isoformat()}
+            {"sha256": row[0], "filename": row[1], "threat_score": row[2],
+             "submitted_at": row[3].isoformat(), "verdict": row[4].value if row[4] else "unknown"}
             for row in recent_malicious.all()
         ],
         "active_campaigns": [

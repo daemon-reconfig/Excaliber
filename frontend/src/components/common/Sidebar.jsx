@@ -1,7 +1,7 @@
 import { NavLink } from 'react-router-dom'
 import {
   LayoutDashboard, Shield, Bug, Crosshair, Rss,
-  Bell, Users, FileText, LogOut, ChevronLeft, ChevronRight,
+  Bell, Users, FileText, LogOut, ChevronLeft, ChevronRight, Sword,
 } from 'lucide-react'
 import { useState } from 'react'
 import { useAuth } from '../../store/AuthContext'
@@ -14,6 +14,7 @@ const navItems = [
   { path: '/feeds', icon: Rss, label: 'Threat Feeds' },
   { path: '/alerts', icon: Bell, label: 'Alerts' },
   { path: '/actors', icon: Users, label: 'Threat Actors' },
+  { path: '/attck', icon: Sword, label: 'ATT\u0026CK Matrix' },
   { path: '/reports', icon: FileText, label: 'Reports' },
 ]
 

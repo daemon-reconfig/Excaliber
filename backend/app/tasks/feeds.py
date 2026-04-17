@@ -1,3 +1,7 @@
+import gzip
+import io
+import csv
+import zipfile
 import httpx
 from datetime import datetime, timezone
 from celery import shared_task
@@ -10,6 +14,24 @@ from app.models.ioc import IoC, IoCType, Severity
 
 settings = get_settings()
 sync_engine = create_engine(settings.DATABASE_SYNC_URL)
+
+
+def _decompress_response(response: httpx.Response) -> str:
+    """Decompress response content: ZIP → gzip → plain text, in that order."""
+    data = response.content
+    # Try ZIP
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+        return z.read(z.namelist()[0]).decode("utf-8", errors="replace")
+    except zipfile.BadZipFile:
+        pass
+    # Try gzip
+    try:
+        return gzip.decompress(data).decode("utf-8", errors="replace")
+    except (OSError, Exception):
+        pass
+    # Plain text fallback
+    return response.text
 
 
 @shared_task
@@ -78,7 +100,7 @@ def poll_feed(self, feed_id: int):
 
         except Exception as exc:
             feed.last_poll = datetime.now(timezone.utc)
-            feed.last_poll_status = f"error: {str(exc)[:200]}"
+            feed.last_poll_status = f"error: {str(exc)[:450]}"
             db.commit()
             raise self.retry(exc=exc, countdown=300)
 
@@ -147,29 +169,38 @@ def poll_abuseipdb(feed: ThreatFeed, db: Session) -> list[dict]:
 
 
 def poll_urlhaus(feed: ThreatFeed, db: Session) -> list[dict]:
+    """URLhaus plain-text recent URL feed — no auth required."""
+    from urllib.parse import urlparse
     iocs = []
-    with httpx.Client(timeout=60) as client:
-        response = client.get("https://urlhaus-api.abuse.ch/v1/urls/recent/")
+    with httpx.Client(timeout=60, follow_redirects=True) as client:
+        # Public plain-text feed, updated every 5 minutes
+        response = client.get("https://urlhaus.abuse.ch/downloads/text_recent/")
         response.raise_for_status()
-        data = response.json()
 
-        for entry in data.get("urls", [])[:500]:
+        seen_domains = set()
+        count = 0
+        for line in response.text.strip().splitlines():
+            url = line.strip()
+            if not url or url.startswith("#") or not url.startswith("http"):
+                continue
+            if count >= 500:
+                break
+            count += 1
             iocs.append({
                 "type": IoCType.URL,
-                "value": entry["url"],
+                "value": url,
                 "confidence": 80.0,
                 "severity": Severity.HIGH,
-                "tags": (entry.get("tags") or []) + ["urlhaus"],
-                "description": f"Threat: {entry.get('threat', 'unknown')}",
+                "tags": ["urlhaus", "malware-distribution"],
+                "description": "URLhaus confirmed malware URL",
             })
-
-            # Also extract the domain
-            from urllib.parse import urlparse
-            parsed = urlparse(entry["url"])
-            if parsed.hostname:
+            parsed = urlparse(url)
+            hostname = parsed.hostname
+            if hostname and hostname not in seen_domains:
+                seen_domains.add(hostname)
                 iocs.append({
                     "type": IoCType.DOMAIN,
-                    "value": parsed.hostname,
+                    "value": hostname,
                     "confidence": 70.0,
                     "severity": Severity.HIGH,
                     "tags": ["urlhaus", "malware-distribution"],
@@ -178,36 +209,65 @@ def poll_urlhaus(feed: ThreatFeed, db: Session) -> list[dict]:
 
 
 def poll_malwarebazaar(feed: ThreatFeed, db: Session) -> list[dict]:
+    """
+    MalwareBazaar by abuse.ch — recent malware sample hashes.
+    Uses the public ZIP export (no API key required).
+    """
     iocs = []
-    with httpx.Client(timeout=60) as client:
-        response = client.post(
-            "https://mb-api.abuse.ch/api/v1/",
-            data={"query": "get_recent", "selector": "time"},
+    with httpx.Client(timeout=120, follow_redirects=True) as client:
+        response = client.get(
+            "https://bazaar.abuse.ch/export/csv/recent/",
+            headers={"User-Agent": "ITIMAP-TIP/1.0"},
         )
         response.raise_for_status()
-        data = response.json()
 
-        for entry in data.get("data", [])[:500]:
-            # SHA256 hash
-            if entry.get("sha256_hash"):
-                iocs.append({
-                    "type": IoCType.SHA256,
-                    "value": entry["sha256_hash"],
-                    "confidence": 90.0,
-                    "severity": Severity.CRITICAL,
-                    "tags": (entry.get("tags") or []) + ["malwarebazaar"],
-                    "description": f"Malware: {entry.get('signature', 'unknown')}",
-                })
+        csv_content = _decompress_response(response)
 
-            # MD5
-            if entry.get("md5_hash"):
-                iocs.append({
-                    "type": IoCType.MD5,
-                    "value": entry["md5_hash"],
-                    "confidence": 90.0,
-                    "severity": Severity.CRITICAL,
-                    "tags": (entry.get("tags") or []) + ["malwarebazaar"],
-                })
+        # No header row — skip comment lines, parse positionally
+        # Columns: first_seen, sha256_hash, md5_hash, sha1_hash, reporter,
+        #          file_date, file_type, mime_type, signature, clamav,
+        #          vtpercent, imphash, ssdeep, tlsh
+        # Note: abuse.ch CSV uses ", "value"" (space before quote) — skipinitialspace required
+        lines = [l for l in csv_content.splitlines() if l.strip() and not l.startswith("#")]
+        reader = csv.reader(io.StringIO("\n".join(lines)), skipinitialspace=True)
+        count = 0
+        for row in reader:
+            if not row:
+                continue
+            if count >= 500:
+                break
+            count += 1
+            try:
+                sha256 = row[1].strip() if len(row) > 1 else ""
+                md5    = row[2].strip() if len(row) > 2 else ""
+                sig    = row[8].strip() if len(row) > 8 else "unknown"
+                ftype  = row[6].strip() if len(row) > 6 else ""
+                tags   = ["malwarebazaar"]
+                if ftype:
+                    tags.append(ftype.lower())
+                if sig and sig != "n/a":
+                    tags.append(sig.lower()[:30])
+
+                if sha256 and len(sha256) == 64:
+                    iocs.append({
+                        "type": IoCType.SHA256,
+                        "value": sha256,
+                        "confidence": 90.0,
+                        "severity": Severity.CRITICAL,
+                        "tags": tags,
+                        "description": f"MalwareBazaar: {sig}",
+                    })
+                if md5 and len(md5) == 32:
+                    iocs.append({
+                        "type": IoCType.MD5,
+                        "value": md5,
+                        "confidence": 90.0,
+                        "severity": Severity.CRITICAL,
+                        "tags": tags,
+                        "description": f"MalwareBazaar: {sig}",
+                    })
+            except Exception:
+                continue
     return iocs
 
 
@@ -317,43 +377,67 @@ MISP_TYPE_MAP = {
 def poll_threatfox(feed: ThreatFeed, db: Session) -> list[dict]:
     """
     ThreatFox by abuse.ch — free IoC sharing platform.
-    No API key required. Returns recent IoCs for various malware families.
+    Uses the public CSV ZIP export (no API key required).
     https://threatfox.abuse.ch
     """
     iocs = []
-    with httpx.Client(timeout=60) as client:
-        response = client.post(
-            "https://threatfox-api.abuse.ch/api/v1/",
-            json={"query": "get_iocs", "days": 1},
+    with httpx.Client(timeout=120, follow_redirects=True) as client:
+        response = client.get(
+            "https://threatfox.abuse.ch/export/csv/recent/",
+            headers={"User-Agent": "ITIMAP-TIP/1.0"},
         )
         response.raise_for_status()
-        data = response.json()
 
-        for entry in data.get("data", [])[:1000]:
-            ioc_type_raw = entry.get("ioc_type", "")
-            value = entry.get("ioc", "")
-            malware = entry.get("malware", "unknown")
-            tags = (entry.get("tags") or []) + ["threatfox", malware.lower().replace(" ", "-")]
+        csv_content = _decompress_response(response)
 
-            ioc_type = THREATFOX_TYPE_MAP.get(ioc_type_raw)
-            if not ioc_type or not value:
+        # No header row — skip comment lines, parse positionally
+        # Columns: first_seen, ioc_id, ioc_value, ioc_type, threat_type, malware_alias,
+        #          malware_variant, malware_printable, last_seen, confidence_level,
+        #          anonymous, reporter, tags, ...
+        # Note: abuse.ch CSV uses ", "value"" (space before quote) — skipinitialspace required
+        lines = [l for l in csv_content.splitlines() if l.strip() and not l.startswith("#")]
+        reader = csv.reader(io.StringIO("\n".join(lines)), skipinitialspace=True)
+        count = 0
+        for row in reader:
+            if not row:
                 continue
+            if count >= 1000:
+                break
+            count += 1
+            try:
+                value        = row[2].strip() if len(row) > 2 else ""
+                ioc_type_raw = row[3].strip() if len(row) > 3 else ""
+                malware      = row[7].strip() if len(row) > 7 else "unknown"
+                conf_raw     = row[9].strip() if len(row) > 9 else "50"
+                tags_raw     = row[12].strip() if len(row) > 12 else ""
 
-            # ThreatFox gives ip:port format — strip port for IP type
-            if ioc_type == IoCType.IPV4 and ":" in value:
-                value = value.split(":")[0]
+                ioc_type = THREATFOX_TYPE_MAP.get(ioc_type_raw)
+                if not ioc_type or not value:
+                    continue
 
-            confidence = min(float(entry.get("confidence_level", 50)) * 10, 100.0)
-            severity = Severity.CRITICAL if confidence >= 80 else Severity.HIGH
+                # ThreatFox gives ip:port — strip port for IP
+                if ioc_type == IoCType.IPV4 and ":" in value:
+                    value = value.split(":")[0]
 
-            iocs.append({
-                "type": ioc_type,
-                "value": value,
-                "confidence": confidence,
-                "severity": severity,
-                "tags": tags,
-                "description": f"ThreatFox: {malware} | {entry.get('threat_type', '')}",
-            })
+                try:
+                    confidence = min(float(conf_raw) * 10, 100.0)
+                except ValueError:
+                    confidence = 50.0
+
+                tags = [t.strip() for t in tags_raw.split(",") if t.strip()]
+                tags += ["threatfox", malware.lower().replace(" ", "-")[:30]]
+                severity = Severity.CRITICAL if confidence >= 80 else Severity.HIGH
+
+                iocs.append({
+                    "type": ioc_type,
+                    "value": value,
+                    "confidence": confidence,
+                    "severity": severity,
+                    "tags": tags,
+                    "description": f"ThreatFox: {malware}",
+                })
+            except Exception:
+                continue
     return iocs
 
 
@@ -369,7 +453,9 @@ def poll_feodotracker(feed: ThreatFeed, db: Session) -> list[dict]:
         response.raise_for_status()
         data = response.json()
 
-        for entry in data.get("results", []):
+        # Feodo Tracker JSON is a direct list (not wrapped in a key)
+        entries = data if isinstance(data, list) else data.get("results", [])
+        for entry in entries:
             ip = entry.get("ip_address", "")
             if not ip:
                 continue
@@ -395,12 +481,14 @@ def poll_feodotracker(feed: ThreatFeed, db: Session) -> list[dict]:
 def poll_openphish(feed: ThreatFeed, db: Session) -> list[dict]:
     """
     OpenPhish — free phishing URL feed.
-    No API key required.
+    No API key required. Feed moved to GitHub raw.
     https://openphish.com
     """
     iocs = []
-    with httpx.Client(timeout=60) as client:
-        response = client.get("https://openphish.com/feed.txt")
+    # OpenPhish feed redirects to GitHub — use the raw URL directly
+    feed_url = "https://raw.githubusercontent.com/openphish/public_feed/refs/heads/main/feed.txt"
+    with httpx.Client(timeout=60, follow_redirects=True) as client:
+        response = client.get(feed_url, headers={"User-Agent": "ITIMAP-TIP/1.0"})
         response.raise_for_status()
 
         for line in response.text.strip().splitlines():

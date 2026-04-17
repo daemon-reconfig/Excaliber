@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   postgres:
     image: postgres:16-alpine
@@ -55,6 +53,7 @@ services:
     container_name: itimap-backend
     environment:
       - DATABASE_URL=postgresql+asyncpg://itimap:${POSTGRES_PASSWORD:-itimap_secret}@postgres:5432/itimap
+      - DATABASE_SYNC_URL=postgresql://itimap:${POSTGRES_PASSWORD:-itimap_secret}@postgres:5432/itimap
       - REDIS_URL=redis://redis:6379/0
       - ELASTICSEARCH_URL=http://elasticsearch:9200
       - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
@@ -84,6 +83,7 @@ services:
     command: celery -A app.tasks.celery_app worker -l info -c 4
     environment:
       - DATABASE_URL=postgresql+asyncpg://itimap:${POSTGRES_PASSWORD:-itimap_secret}@postgres:5432/itimap
+      - DATABASE_SYNC_URL=postgresql://itimap:${POSTGRES_PASSWORD:-itimap_secret}@postgres:5432/itimap
       - REDIS_URL=redis://redis:6379/0
       - ELASTICSEARCH_URL=http://elasticsearch:9200
       - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
@@ -103,6 +103,7 @@ services:
     command: celery -A app.tasks.celery_app beat -l info
     environment:
       - DATABASE_URL=postgresql+asyncpg://itimap:${POSTGRES_PASSWORD:-itimap_secret}@postgres:5432/itimap
+      - DATABASE_SYNC_URL=postgresql://itimap:${POSTGRES_PASSWORD:-itimap_secret}@postgres:5432/itimap
       - REDIS_URL=redis://redis:6379/0
       - ELASTICSEARCH_URL=http://elasticsearch:9200
     depends_on:

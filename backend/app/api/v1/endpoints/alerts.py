@@ -51,6 +51,32 @@ async def alert_stats(
     }
 
 
+# --- Alert Rules --- (must be BEFORE /{alert_id} to avoid routing conflict)
+
+@router.post("/rules", response_model=AlertRuleResponse, status_code=201)
+async def create_alert_rule(
+    rule_in: AlertRuleCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    rule = AlertRule(**rule_in.model_dump())
+    db.add(rule)
+    await db.flush()
+    await db.refresh(rule)
+    return rule
+
+
+@router.get("/rules", response_model=list[AlertRuleResponse])
+async def list_alert_rules(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(select(AlertRule).order_by(AlertRule.name))
+    return result.scalars().all()
+
+
+# --- Alert detail routes ---
+
 @router.get("/{alert_id}", response_model=AlertResponse)
 async def get_alert(
     alert_id: int,
@@ -88,27 +114,3 @@ async def update_alert(
     await db.flush()
     await db.refresh(alert)
     return alert
-
-
-# --- Alert Rules ---
-
-@router.post("/rules", response_model=AlertRuleResponse, status_code=201)
-async def create_alert_rule(
-    rule_in: AlertRuleCreate,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    rule = AlertRule(**rule_in.model_dump())
-    db.add(rule)
-    await db.flush()
-    await db.refresh(rule)
-    return rule
-
-
-@router.get("/rules", response_model=list[AlertRuleResponse])
-async def list_alert_rules(
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    result = await db.execute(select(AlertRule).order_by(AlertRule.name))
-    return result.scalars().all()

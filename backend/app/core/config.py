@@ -21,7 +21,7 @@ class Settings(BaseSettings):
 
     # Auth
     SECRET_KEY: str = "change-me-in-production"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 10080  # 7 days — convenient for dev/demo
     ALGORITHM: str = "HS256"
 
     # Threat Feed API Keys

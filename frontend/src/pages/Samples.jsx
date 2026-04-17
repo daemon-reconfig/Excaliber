@@ -83,6 +83,7 @@ export default function Samples() {
               <th className="text-left p-4 text-xs font-medium text-gray-400 uppercase">Size</th>
               <th className="text-left p-4 text-xs font-medium text-gray-400 uppercase">Status</th>
               <th className="text-left p-4 text-xs font-medium text-gray-400 uppercase">Verdict</th>
+              <th className="text-left p-4 text-xs font-medium text-gray-400 uppercase">YARA Hits</th>
               <th className="text-left p-4 text-xs font-medium text-gray-400 uppercase">Threat Score</th>
               <th className="text-left p-4 text-xs font-medium text-gray-400 uppercase">Submitted</th>
             </tr>
@@ -96,6 +97,12 @@ export default function Samples() {
                 <td className="p-4 text-sm text-gray-400">{s.file_size ? `${(s.file_size / 1024).toFixed(1)} KB` : '—'}</td>
                 <td className="p-4"><StatusBadge status={s.analysis_status} /></td>
                 <td className="p-4"><VerdictBadge verdict={s.verdict} /></td>
+                <td className="p-4">
+                  {s.yara_matches?.length > 0
+                    ? <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-bold bg-red-900/30 text-red-400 border border-red-800/40">{s.yara_matches.length} rules</span>
+                    : <span className="text-gray-600 text-xs">—</span>
+                  }
+                </td>
                 <td className="p-4">
                   <div className="flex items-center gap-2">
                     <div className="w-16 bg-dark-700 rounded-full h-2">

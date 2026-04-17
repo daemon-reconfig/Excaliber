@@ -45,6 +45,36 @@ async def list_campaigns(
     return result.scalars().all()
 
 
+# --- Threat Actors --- (must be defined BEFORE /{campaign_id} to avoid routing conflict)
+
+@router.post("/actors", response_model=ThreatActorResponse, status_code=201)
+async def create_threat_actor(
+    actor_in: ThreatActorCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    actor = ThreatActor(**actor_in.model_dump())
+    db.add(actor)
+    await db.flush()
+    await db.refresh(actor)
+    return actor
+
+
+@router.get("/actors", response_model=list[ThreatActorResponse])
+async def list_threat_actors(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    query = select(ThreatActor).order_by(ThreatActor.name)
+    query = query.offset((page - 1) * page_size).limit(page_size)
+    result = await db.execute(query)
+    return result.scalars().all()
+
+
+# --- Campaign detail routes ---
+
 @router.get("/{campaign_id}", response_model=CampaignResponse)
 async def get_campaign(
     campaign_id: int,
@@ -94,31 +124,3 @@ async def update_campaign(
     await db.flush()
     await db.refresh(campaign)
     return campaign
-
-
-# --- Threat Actors ---
-
-@router.post("/actors", response_model=ThreatActorResponse, status_code=201)
-async def create_threat_actor(
-    actor_in: ThreatActorCreate,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    actor = ThreatActor(**actor_in.model_dump())
-    db.add(actor)
-    await db.flush()
-    await db.refresh(actor)
-    return actor
-
-
-@router.get("/actors", response_model=list[ThreatActorResponse])
-async def list_threat_actors(
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=200),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    query = select(ThreatActor).order_by(ThreatActor.name)
-    query = query.offset((page - 1) * page_size).limit(page_size)
-    result = await db.execute(query)
-    return result.scalars().all()

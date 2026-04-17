@@ -9,6 +9,8 @@ from app.models.ioc import IoC, IoCType, Severity, IoCsighting
 from app.models.sample import Sample
 from app.models.campaign import Campaign
 from app.models.alert import Alert
+# Import User so SQLAlchemy can resolve the alerts.assigned_to FK
+from app.models.user import User  # noqa: F401
 
 settings = get_settings()
 sync_engine = create_engine(settings.DATABASE_SYNC_URL)

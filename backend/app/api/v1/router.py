@@ -1,5 +1,5 @@
 from fastapi import APIRouter
-from app.api.v1.endpoints import auth, iocs, samples, campaigns, feeds, alerts, dashboard, attck
+from app.api.v1.endpoints import auth, iocs, samples, campaigns, feeds, alerts, dashboard, attck, reports
 
 api_router = APIRouter(prefix="/api/v1")
 
@@ -11,3 +11,4 @@ api_router.include_router(feeds.router)
 api_router.include_router(alerts.router)
 api_router.include_router(dashboard.router)
 api_router.include_router(attck.router)
+api_router.include_router(reports.router)

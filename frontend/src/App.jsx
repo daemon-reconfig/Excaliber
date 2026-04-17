@@ -9,6 +9,7 @@ import Campaigns from './pages/Campaigns'
 import Feeds from './pages/Feeds'
 import Alerts from './pages/Alerts'
 import ThreatActors from './pages/ThreatActors'
+import ATTCKCoverage from './pages/ATTCKCoverage'
 import Reports from './pages/Reports'
 import Login from './pages/Login'
 
@@ -38,6 +39,7 @@ function ProtectedLayout() {
           <Route path="/feeds" element={<Feeds />} />
           <Route path="/alerts" element={<Alerts />} />
           <Route path="/actors" element={<ThreatActors />} />
+          <Route path="/attck" element={<ATTCKCoverage />} />
           <Route path="/reports" element={<Reports />} />
         </Routes>
       </main>

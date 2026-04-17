@@ -86,24 +86,32 @@ export default function Dashboard() {
           </ResponsiveContainer>
         </div>
 
-        {/* Recent Malicious Samples */}
+        {/* Recent Threat Samples */}
         <div className="card">
-          <h3 className="text-lg font-semibold text-white mb-4">Recent Malicious Samples</h3>
-          <div className="space-y-3">
+          <h3 className="text-lg font-semibold text-white mb-4">Recent Threat Samples</h3>
+          <div className="space-y-2">
             {(landscape?.recent_malicious_samples || []).map((s, i) => (
-              <div key={i} className="flex items-center justify-between p-3 bg-dark-800 rounded-lg">
-                <div className="min-w-0">
+              <div key={i} className="flex items-center justify-between p-3 bg-dark-800 rounded-lg border border-dark-700">
+                <div className="min-w-0 flex-1">
                   <p className="text-sm font-mono text-gray-300 truncate">{s.filename || s.sha256?.slice(0, 24) + '...'}</p>
-                  <p className="text-xs text-gray-500">{s.submitted_at?.split('T')[0]}</p>
+                  <p className="text-xs text-gray-500 mt-0.5">{s.submitted_at?.split('T')[0]}</p>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-bold text-red-400">{s.threat_score}/100</span>
-                  <VerdictBadge verdict="malicious" />
+                <div className="flex items-center gap-3 shrink-0 ml-3">
+                  <div className="text-right">
+                    <p className={`text-sm font-bold ${s.threat_score >= 80 ? 'text-red-400' : s.threat_score >= 40 ? 'text-orange-400' : 'text-green-400'}`}>
+                      {s.threat_score}/100
+                    </p>
+                    <div className="w-16 bg-dark-700 rounded-full h-1 mt-1">
+                      <div className={`h-1 rounded-full ${s.threat_score >= 80 ? 'bg-red-500' : s.threat_score >= 40 ? 'bg-orange-500' : 'bg-green-500'}`}
+                        style={{ width: `${s.threat_score}%` }} />
+                    </div>
+                  </div>
+                  <VerdictBadge verdict={s.verdict || 'malicious'} />
                 </div>
               </div>
             ))}
             {(!landscape?.recent_malicious_samples?.length) && (
-              <p className="text-gray-500 text-sm text-center py-8">No malicious samples detected yet</p>
+              <p className="text-gray-500 text-sm text-center py-8">No threat samples detected yet</p>
             )}
           </div>
         </div>
